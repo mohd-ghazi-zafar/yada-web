@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createChessState,
   inCheck,
@@ -36,10 +36,82 @@ interface Props {
   onBack: () => void;
 }
 
+interface TrackedPiece {
+  id: number;
+  piece: number;
+  sq: number;
+}
+
+function buildInitialPieces(board: number[]): TrackedPiece[] {
+  const list: TrackedPiece[] = [];
+  let nextId = 1;
+  for (let sq = 0; sq < board.length; sq++) {
+    if (board[sq] !== 0) list.push({ id: nextId++, piece: board[sq], sq });
+  }
+  return list;
+}
+
+function syncTrackedPieces(
+  prev: TrackedPiece[],
+  board: number[],
+  lastMove: ChessMove | null
+): TrackedPiece[] {
+  const map = new Map<number, TrackedPiece>();
+  prev.forEach((p) => map.set(p.sq, p));
+
+  if (lastMove && map.has(lastMove.from)) {
+    const mover = map.get(lastMove.from)!;
+    map.delete(lastMove.from);
+    // Remove captured piece (normal capture or en passant)
+    map.delete(lastMove.to);
+    if (Math.abs(mover.piece) === 1 && lastMove.from % 8 !== lastMove.to % 8 && board[lastMove.to] === mover.piece) {
+      const epSq = Math.floor(lastMove.from / 8) * 8 + (lastMove.to % 8);
+      if (map.get(epSq)?.piece === -mover.piece) map.delete(epSq);
+    }
+    map.set(lastMove.to, { id: mover.id, piece: board[lastMove.to], sq: lastMove.to });
+
+    // Handle castling rook slide
+    if (Math.abs(mover.piece) === 6 && Math.abs(lastMove.to - lastMove.from) === 2) {
+      const row = Math.floor(lastMove.from / 8) * 8;
+      const isKingSide = lastMove.to > lastMove.from;
+      const rookFrom = row + (isKingSide ? 7 : 0);
+      const rookTo = row + (isKingSide ? 5 : 3);
+      const rook = map.get(rookFrom);
+      if (rook) {
+        map.delete(rookFrom);
+        map.set(rookTo, { ...rook, sq: rookTo });
+      }
+    }
+  }
+
+  // Reconcile any mismatch (e.g., reset)
+  const result: TrackedPiece[] = [];
+  let maxId = prev.reduce((m, p) => Math.max(m, p.id), 0);
+  for (let sq = 0; sq < board.length; sq++) {
+    if (board[sq] === 0) continue;
+    const existing = map.get(sq);
+    if (existing && existing.piece === board[sq]) {
+      result.push({ ...existing, sq });
+    } else {
+      result.push({ id: ++maxId, piece: board[sq], sq });
+    }
+  }
+  return result;
+}
+
 export function ChessGame({ withFriend, onBack }: Props) {
   const [state, setState] = useState<ChessState>(() => createChessState(withFriend));
   const [selected, setSelected] = useState<number | null>(null);
   const [pendingPromo, setPendingPromo] = useState<ChessMove[] | null>(null);
+  const piecesRef = useRef<TrackedPiece[]>(buildInitialPieces(state.board));
+
+  const trackedPieces = useMemo(() => {
+    const next = state.lastMove === null
+      ? buildInitialPieces(state.board)
+      : syncTrackedPieces(piecesRef.current, state.board, state.lastMove);
+    piecesRef.current = next;
+    return next;
+  }, [state.board, state.lastMove]);
 
   useEffect(() => {
     if (!isChessComputerTurn(state)) return;
@@ -186,7 +258,6 @@ export function ChessGame({ withFriend, onBack }: Props) {
               else if (isLast) fill = isLight ? SQ_LAST_LIGHT : SQ_LAST_DARK;
 
               const coordColor = isLight ? COORD_ON_LIGHT : COORD_ON_DARK;
-              const isWhitePiece = piece > 0;
               const canClick =
                 state.outcome === null &&
                 !isChessComputerTurn(state) &&
@@ -231,25 +302,6 @@ export function ChessGame({ withFriend, onBack }: Props) {
                     </text>
                   )}
 
-                  {piece !== 0 && (
-                    <text
-                      x="50"
-                      y="54"
-                      fontSize="79"
-                      fontFamily="serif"
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fill={isWhitePiece ? WHITE_FILL : BLACK_FILL}
-                      stroke={isWhitePiece ? WHITE_STROKE : BLACK_STROKE}
-                      strokeWidth="3.7"
-                      strokeLinejoin="round"
-                      paintOrder="stroke"
-                      style={{ pointerEvents: 'none', userSelect: 'none' }}
-                    >
-                      {SYMBOLS[Math.abs(piece)]}
-                    </text>
-                  )}
-
                   {isTarget &&
                     (piece === 0 ? (
                       <circle cx="50" cy="50" r="13" fill={TARGET_DOT} style={{ pointerEvents: 'none' }} />
@@ -264,6 +316,37 @@ export function ChessGame({ withFriend, onBack }: Props) {
                         style={{ pointerEvents: 'none' }}
                       />
                     ))}
+                </g>
+              );
+            })}
+
+            {/* Smooth sliding piece overlay keyed by persistent piece ID */}
+            {trackedPieces.map((tp) => {
+              const rank = Math.floor(tp.sq / 8);
+              const file = tp.sq % 8;
+              const isWhitePiece = tp.piece > 0;
+              return (
+                <g
+                  key={tp.id}
+                  className="chess-piece-smooth"
+                  style={{ transform: `translate(${file * 100}px, ${rank * 100}px)` }}
+                >
+                  <text
+                    x="50"
+                    y="54"
+                    fontSize="79"
+                    fontFamily="serif"
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill={isWhitePiece ? WHITE_FILL : BLACK_FILL}
+                    stroke={isWhitePiece ? WHITE_STROKE : BLACK_STROKE}
+                    strokeWidth="3.7"
+                    strokeLinejoin="round"
+                    paintOrder="stroke"
+                    style={{ userSelect: 'none' }}
+                  >
+                    {SYMBOLS[Math.abs(tp.piece)]}
+                  </text>
                 </g>
               );
             })}

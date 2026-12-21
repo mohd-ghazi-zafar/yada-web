@@ -199,7 +199,9 @@ export function DominoGame({ withFriend, onBack }: Props) {
           <span className="hint-text">اضغط على أي قطعة من يدك لبدء السلسلة</span>
         ) : (
           state.chain.map((tile, i) => (
-            <DominoSvg key={`${i}-${tile.left}-${tile.right}`} tile={tile} orientation="horizontal" />
+            <div key={`chain-${i}-${tile.left}-${tile.right}`} className="domino-chain-tile">
+              <DominoSvg tile={tile} orientation="horizontal" />
+            </div>
           ))
         )}
       </div>

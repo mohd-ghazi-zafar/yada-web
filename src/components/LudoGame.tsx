@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createLudoState,
   isLudoComputerTurn,
@@ -50,14 +50,25 @@ const DIE_COORDS: Record<number, [number, number][]> = {
   6: [[28, 24], [72, 24], [28, 50], [72, 50], [28, 76], [72, 76]],
 };
 
-function DieSvg({ value }: { value: number }) {
-  const pips = DIE_COORDS[value] ?? [];
+function DieSvg({ value, rolling }: { value: number; rolling: boolean }) {
+  const [face, setFace] = useState(value);
+  useEffect(() => {
+    if (!rolling) {
+      setFace(value);
+      return;
+    }
+    const id = setInterval(() => {
+      setFace(1 + Math.floor(Math.random() * 6));
+    }, 70);
+    return () => clearInterval(id);
+  }, [rolling, value]);
+  const pips = DIE_COORDS[face] ?? [];
   return (
     <svg
       width="60"
       height="60"
       viewBox="0 0 100 100"
-      className="die-svg"
+      className={`die-svg ${rolling ? 'die-rolling' : ''}`}
       aria-label={value > 0 ? `Die ${value}` : 'Die'}
     >
       <rect
@@ -84,6 +95,21 @@ interface Props {
 
 export function LudoGame({ withFriend, onBack }: Props) {
   const [state, setState] = useState<LudoState>(() => createLudoState(withFriend));
+  const [dieRolling, setDieRolling] = useState(false);
+  const prevDieRef = useRef<{ die: number; mustMove: boolean }>({
+    die: state.die,
+    mustMove: state.mustMove,
+  });
+
+  useEffect(() => {
+    const prev = prevDieRef.current;
+    prevDieRef.current = { die: state.die, mustMove: state.mustMove };
+    if (state.die > 0 && state.mustMove && (!prev.mustMove || prev.die !== state.die)) {
+      setDieRolling(true);
+      const t = setTimeout(() => setDieRolling(false), 380);
+      return () => clearTimeout(t);
+    }
+  }, [state.die, state.mustMove]);
 
   useEffect(() => {
     if (!isLudoComputerTurn(state)) return;
@@ -107,51 +133,55 @@ export function LudoGame({ withFriend, onBack }: Props) {
     return `دور ${state.current === 0 ? 'الذهبي' : 'الأخضر'} — ارمِ النرد`;
   };
 
-  // Group tokens by (player, cell) matching LudoField.java
-  const stackedGroups: {
-    player: 0 | 1;
-    row: number;
-    col: number;
-    pieces: number[];
-    sharedCell: boolean;
-    hasMovable: boolean;
-    movableIdx: number;
-  }[] = [];
+  // Render every token with a stable key (player + piece index) so CSS transforms glide smoothly
+  const tokenItems = useMemo(() => {
+    const list: {
+      player: 0 | 1;
+      idx: number;
+      row: number;
+      col: number;
+      x: number;
+      y: number;
+      scale: number;
+      cellKey: string;
+    }[] = [];
 
-  ([0, 1] as const).forEach((player) => {
-    const byKey = new Map<string, { row: number; col: number; pieces: number[] }>();
-    state.tokens[player].forEach((_, idx) => {
-      const [row, col] = ludoCell(state, player, idx);
-      const key = `${row},${col}`;
-      const existing = byKey.get(key);
-      if (existing) {
-        existing.pieces.push(idx);
-      } else {
-        byKey.set(key, { row, col, pieces: [idx] });
-      }
-    });
-
-    byKey.forEach(({ row, col, pieces }) => {
-      const opponent: 0 | 1 = player === 0 ? 1 : 0;
-      const sharedCell = state.tokens[opponent].some((_, oIdx) => {
-        const [or, oc] = ludoCell(state, opponent, oIdx);
-        return or === row && oc === col;
-      });
-      const movableIdx =
-        humanTurn && player === state.current
-          ? pieces.find((idx) => movable.includes(idx)) ?? -1
-          : -1;
-      stackedGroups.push({
-        player,
-        row,
-        col,
-        pieces,
-        sharedCell,
-        hasMovable: movableIdx !== -1,
-        movableIdx,
+    ([0, 1] as const).forEach((player) => {
+      state.tokens[player].forEach((_, idx) => {
+        const [row, col] = ludoCell(state, player, idx);
+        list.push({
+          player,
+          idx,
+          row,
+          col,
+          x: col + 0.5,
+          y: row + 0.5,
+          scale: 1,
+          cellKey: `${row},${col}`,
+        });
       });
     });
-  });
+
+    const groups = new Map<string, typeof list>();
+    list.forEach((t) => {
+      const g = groups.get(t.cellKey) ?? [];
+      g.push(t);
+      groups.set(t.cellKey, g);
+    });
+
+    groups.forEach((g) => {
+      if (g.length < 2) return;
+      g.forEach((t, i) => {
+        const angle = (i / g.length) * Math.PI * 2;
+        const radius = g.length === 2 ? 0.2 : 0.24;
+        t.x += Math.cos(angle) * radius;
+        t.y += Math.sin(angle) * radius;
+        t.scale = g.length === 2 ? 0.72 : 0.62;
+      });
+    });
+
+    return list;
+  }, [state]);
 
   const reset = () => setState(createLudoState(withFriend));
 
@@ -262,52 +292,53 @@ export function LudoGame({ withFriend, onBack }: Props) {
             />
           ))}
 
-          {/* Tokens matching LudoField.java */}
-          {stackedGroups.map((g) => {
-            const x = g.col + (g.sharedCell ? (g.player === 0 ? 0.28 : 0.72) : 0.5);
-            const y = g.row + 0.5;
-            const inCenter = g.row >= 6 && g.row < 9 && g.col >= 6 && g.col < 9;
-            const size = g.sharedCell ? 0.2 : inCenter ? 0.32 : 0.36;
-            const tint = g.player === 0 ? TOKEN_GOLD : TOKEN_GREEN;
-            const label = g.pieces.length > 1 ? String(g.pieces.length) : String(g.pieces[0] + 1);
-            const fontSize = g.sharedCell ? 0.24 : 0.4;
+          {/* Tokens with stable keys and smooth CSS transform transitions */}
+          {tokenItems.map((t) => {
+            const isMovable = humanTurn && t.player === state.current && movable.includes(t.idx);
+            const inCenter = t.row >= 6 && t.row < 9 && t.col >= 6 && t.col < 9;
+            const size = inCenter ? 0.32 : 0.36;
+            const tint = t.player === 0 ? TOKEN_GOLD : TOKEN_GREEN;
 
             return (
               <g
-                key={`tok-${g.player}-${g.row}-${g.col}`}
-                onClick={() => g.hasMovable && setState((s) => moveLudoToken(s, g.movableIdx))}
-                style={{ cursor: g.hasMovable ? 'pointer' : 'default' }}
+                key={`tok-${t.player}-${t.idx}`}
+                className="ludo-token-smooth"
+                onClick={() => isMovable && setState((s) => moveLudoToken(s, t.idx))}
+                style={{
+                  transform: `translate(${t.x}px, ${t.y}px) scale(${t.scale})`,
+                  cursor: isMovable ? 'pointer' : 'default',
+                }}
               >
-                {g.hasMovable && (
+                {isMovable && (
                   <circle
-                    cx={x}
-                    cy={y}
-                    r={size + (g.sharedCell ? 0.07 : 0.12)}
+                    cx={0}
+                    cy={0}
+                    r={size + 0.12}
                     fill="#FFFFFF"
                     className="svg-token-pulse"
                   />
                 )}
-                <circle cx={x} cy={y} r={size + 0.045} fill={TOKEN_RIM} />
-                <circle cx={x} cy={y} r={size} fill={tint} />
+                <circle cx={0} cy={0} r={size + 0.045} fill={TOKEN_RIM} />
+                <circle cx={0} cy={0} r={size} fill={tint} />
                 <circle
-                  cx={x}
-                  cy={y}
+                  cx={0}
+                  cy={0}
                   r={size - 0.08}
                   fill="none"
                   stroke={TOKEN_INNER}
                   strokeWidth="0.045"
                 />
                 <text
-                  x={x}
-                  y={y}
+                  x={0}
+                  y={0}
                   fill={TOKEN_TEXT}
-                  fontSize={fontSize}
+                  fontSize={0.4}
                   fontWeight="700"
                   textAnchor="middle"
                   dominantBaseline="central"
                   style={{ pointerEvents: 'none', userSelect: 'none' }}
                 >
-                  {label}
+                  {t.idx + 1}
                 </text>
               </g>
             );
@@ -315,11 +346,11 @@ export function LudoGame({ withFriend, onBack }: Props) {
         </svg>
 
         <div className="ludo-controls">
-          <DieSvg value={state.die} />
+          <DieSvg value={state.die} rolling={dieRolling} />
           <button
             type="button"
             className="btn btn-gold"
-            disabled={!humanTurn || state.mustMove}
+            disabled={!humanTurn || state.mustMove || dieRolling}
             onClick={() => setState((s) => rollLudo(s))}
           >
             ارمِ النرد
