@@ -52,53 +52,68 @@ const WEDGES: [number, number][][] = [
   [[6, 9], [9, 9], [7.5, 7.5]],
 ];
 
-// Pip indices in a 3x3 grid (0..8) for each face
-const CUBE_PIPS: Record<number, number[]> = {
-  1: [4],
-  2: [0, 8],
-  3: [0, 4, 8],
-  4: [0, 2, 6, 8],
-  5: [0, 2, 4, 6, 8],
-  6: [0, 2, 3, 5, 6, 8],
-};
-
-// Target Euler rotation so face `v` faces the camera
-const FACE_ROT: Record<number, [number, number]> = {
-  1: [0, 0],
-  2: [0, 180],
-  3: [0, -90],
-  4: [0, 90],
-  5: [-90, 0],
-  6: [90, 0],
+const DIE_COORDS: Record<number, [number, number][]> = {
+  1: [[50, 50]],
+  2: [[28, 28], [72, 72]],
+  3: [[26, 26], [50, 50], [74, 74]],
+  4: [[28, 28], [72, 28], [28, 72], [72, 72]],
+  5: [[26, 26], [74, 26], [50, 50], [26, 74], [74, 74]],
+  6: [[28, 24], [72, 24], [28, 50], [72, 50], [28, 76], [72, 76]],
 };
 
 function DiceCube({ value, rollTick }: { value: number; rollTick: number }) {
-  const [rot, setRot] = useState<[number, number]>([0, 0]);
+  const [face, setFace] = useState(value > 0 ? value : 1);
   const [rolling, setRolling] = useState(false);
 
   useEffect(() => {
-    if (value <= 0) return;
-    const [tx, ty] = FACE_ROT[value] ?? [0, 0];
+    if (value <= 0) {
+      setFace(1);
+      return;
+    }
     setRolling(true);
-    setRot(([px, py]) => [px + 360 + (tx - (px % 360)), py + 360 + (ty - (py % 360))]);
-    const t = setTimeout(() => setRolling(false), 430);
-    return () => clearTimeout(t);
+    const interval = window.setInterval(() => {
+      setFace(1 + Math.floor(Math.random() * 6));
+    }, 65);
+    const done = window.setTimeout(() => {
+      window.clearInterval(interval);
+      setFace(value);
+      setRolling(false);
+    }, 420);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(done);
+    };
   }, [value, rollTick]);
 
+  const pips = DIE_COORDS[face] ?? DIE_COORDS[1];
+  const isIdle = value <= 0 && !rolling;
+
   return (
-    <div className="dice-scene" aria-label={value > 0 ? `Die ${value}` : 'Die'}>
-      <div
-        className={`dice-cube ${rolling ? 'rolling' : ''}`}
-        style={{ transform: `rotateX(${rot[0]}deg) rotateY(${rot[1]}deg)` }}
+    <div className="dice-btn-wrap" aria-label={value > 0 ? `Die ${value}` : 'Die'}>
+      <svg
+        viewBox="0 0 100 100"
+        className={`dice-svg-3d ${rolling ? 'rolling' : ''}`}
       >
-        {[1, 2, 3, 4, 5, 6].map((f) => (
-          <div key={f} className={`dice-face face-${f}`}>
-            {Array.from({ length: 9 }, (_, i) => (
-              <span key={i} className={CUBE_PIPS[f].includes(i) ? 'dice-pip' : undefined} />
-            ))}
-          </div>
-        ))}
-      </div>
+        <rect x="3" y="3" width="94" height="94" rx="20" fill="#231b13" stroke="#8a6439" strokeWidth="5" />
+        <rect x="9" y="9" width="82" height="82" rx="15" fill="#18120d" />
+        {isIdle ? (
+          <text
+            x="50"
+            y="53"
+            fill="#FFDC93"
+            fontSize="44"
+            fontWeight="700"
+            textAnchor="middle"
+            dominantBaseline="central"
+          >
+            ?
+          </text>
+        ) : (
+          pips.map(([cx, cy], idx) => (
+            <circle key={idx} cx={cx} cy={cy} r="9.5" fill={face === 6 ? '#FFE4A1' : '#FFDC93'} />
+          ))
+        )}
+      </svg>
     </div>
   );
 }
@@ -350,17 +365,20 @@ export function LudoGame({ withFriend, onBack }: Props) {
         >
           <rect x="0" y="0" width="15" height="15" rx="0.55" fill="#1E1812" />
 
-          {YARD_CORNERS.map(([row, col], idx) => (
-            <g key={`yard-${idx}`}>
-              <rect x={col + 0.05} y={row + 0.05} width="5.9" height="5.9" rx="0.32" fill={HOME[idx]} />
-              <rect x={col + 0.65} y={row + 0.65} width="4.7" height="4.7" rx="0.26" fill={YARD_INNER[idx]} />
-              {[1.5, 3.5].map((dr) =>
-                [1.5, 3.5].map((dc) => (
-                  <circle key={`sock-${idx}-${dr}-${dc}`} cx={col + dc} cy={row + dr} r="0.41" fill={PATH_TINT[idx]} />
-                ))
-              )}
-            </g>
-          ))}
+          {YARD_CORNERS.map(([row, col], idx) => {
+            const inactive = idx === 1 || idx === 3;
+            return (
+              <g key={`yard-${idx}`} opacity={inactive ? 0.45 : 1}>
+                <rect x={col + 0.05} y={row + 0.05} width="5.9" height="5.9" rx="0.32" fill={HOME[idx]} />
+                <rect x={col + 0.65} y={row + 0.65} width="4.7" height="4.7" rx="0.26" fill={YARD_INNER[idx]} />
+                {[1.5, 3.5].map((dr) =>
+                  [1.5, 3.5].map((dc) => (
+                    <circle key={`sock-${idx}-${dr}-${dc}`} cx={col + dc} cy={row + dr} r="0.41" fill={PATH_TINT[idx]} />
+                  ))
+                )}
+              </g>
+            );
+          })}
 
           {LUDO_TRACK.map(([row, col], i) => {
             const mod = i % 13;

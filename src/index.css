@@ -273,15 +273,18 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--outline);
 }
 
 .game-title-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .status-pill {
@@ -292,6 +295,7 @@ button:disabled {
   color: var(--light-gold);
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .status-pill.green {
@@ -306,7 +310,9 @@ button:disabled {
 
 .game-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 /* Domino */
@@ -472,6 +478,8 @@ button:disabled {
 }
 
 .ludo-token-smooth {
+  transform-box: view-box;
+  transform-origin: 0 0;
   transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
@@ -484,57 +492,36 @@ button:disabled {
   gap: 16px;
 }
 
-/* 3D CSS Dice Cube */
-.dice-scene {
+/* Crisp 3D tumbling SVG Dice */
+.dice-btn-wrap {
   width: 58px;
   height: 58px;
-  perspective: 260px;
+  perspective: 320px;
+  display: grid;
+  place-items: center;
 }
 
-.dice-cube {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  transform-style: preserve-3d;
-  transition: transform 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+.dice-svg-3d {
+  width: 58px;
+  height: 58px;
+  display: block;
+  border-radius: 13px;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.5);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
-.dice-cube.rolling {
-  transition: transform 0.36s linear;
+@keyframes diceSpin3d {
+  0% { transform: rotateX(0deg) rotateY(0deg) scale(1); }
+  25% { transform: rotateX(110deg) rotateY(90deg) scale(1.12) translateY(-4px); }
+  50% { transform: rotateX(220deg) rotateY(210deg) scale(0.95); }
+  75% { transform: rotateX(310deg) rotateY(300deg) scale(1.08) translateY(-2px); }
+  100% { transform: rotateX(360deg) rotateY(360deg) scale(1); }
 }
 
-.dice-face {
-  position: absolute;
-  inset: 0;
-  border-radius: 12px;
-  background: linear-gradient(145deg, #2b2219, #18120d);
-  border: 2px solid #8a6439;
-  box-shadow: inset 0 0 10px rgba(0, 0, 0, 0.55);
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: repeat(3, 1fr);
-  padding: 8px;
-  gap: 2px;
-  backface-visibility: hidden;
+.dice-svg-3d.rolling {
+  animation: diceSpin3d 0.42s ease-in-out;
 }
-
-.dice-pip {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  background: #ffdc93;
-  align-self: center;
-  justify-self: center;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
-}
-
-.face-1 { transform: rotateY(0deg) translateZ(29px); }
-.face-2 { transform: rotateY(180deg) translateZ(29px); }
-.face-3 { transform: rotateY(90deg) translateZ(29px); }
-.face-4 { transform: rotateY(-90deg) translateZ(29px); }
-.face-5 { transform: rotateX(90deg) translateZ(29px); }
-.face-6 { transform: rotateX(-90deg) translateZ(29px); }
 
 /* Chess */
 .chess-layout {
