@@ -15,6 +15,16 @@ import {
   type DominoTile,
 } from '../games/domino';
 
+import {
+  ConfettiOverlay,
+  playTap,
+  playTileClack,
+  playWinFanfare,
+  playWobble,
+  triggerHaptic,
+  useSoundMute,
+} from '../utils/gameJuice';
+
 // Exact colors from recovered DominoTileView.java
 const DOMINO_EDGE = '#63401D';
 const DOMINO_GRAD_0 = '#FFE4A6';
@@ -126,11 +136,24 @@ interface Props {
 export function DominoGame({ withFriend, onBack }: Props) {
   const [state, setState] = useState<DominoState>(() => createDominoState(withFriend));
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [wobble, setWobble] = useState(false);
+  const [muted, toggleMute] = useSoundMute();
+
+  useEffect(() => {
+    if (state.winner !== null && state.winner >= 0) {
+      playWinFanfare();
+      triggerHaptic('heavy');
+    }
+  }, [state.winner]);
 
   useEffect(() => {
     if (!isDominoComputerTurn(state)) return;
     const timer = setTimeout(() => {
-      setState((prev) => playDominoComputer(prev));
+      setState((prev) => {
+        const next = playDominoComputer(prev);
+        if (next.chain.length > prev.chain.length) playTileClack();
+        return next;
+      });
       setSelectedIdx(null);
     }, 650);
     return () => clearTimeout(timer);
@@ -146,17 +169,28 @@ export function DominoGame({ withFriend, onBack }: Props) {
     if (!playable) return;
     const tile = hand[idx];
     const ends = endsForTile(state, tile);
-    if (ends.length === 0) return;
+    if (ends.length === 0) {
+      playWobble();
+      setWobble(true);
+      setTimeout(() => setWobble(false), 340);
+      return;
+    }
     if (ends.length === 1) {
+      playTileClack();
+      triggerHaptic('medium');
       setState((prev) => playDomino(prev, idx, ends[0]));
       setSelectedIdx(null);
     } else {
+      playTap();
+      triggerHaptic('light');
       setSelectedIdx(idx === selectedIdx ? null : idx);
     }
   };
 
   const handleEndPlay = (end: DominoEnd) => {
     if (selectedIdx === null) return;
+    playTileClack();
+    triggerHaptic('medium');
     setState((prev) => playDomino(prev, selectedIdx, end));
     setSelectedIdx(null);
   };
@@ -177,6 +211,8 @@ export function DominoGame({ withFriend, onBack }: Props) {
 
   return (
     <div className="game-panel">
+      <ConfettiOverlay active={state.winner !== null && state.winner >= 0} />
+
       <div className="game-header">
         <div className="game-title-group">
           <button type="button" className="btn btn-surface" onClick={onBack}>رجوع</button>
@@ -184,6 +220,9 @@ export function DominoGame({ withFriend, onBack }: Props) {
           <span className={`status-pill ${state.winner !== null ? 'green' : ''}`}>{statusText()}</span>
         </div>
         <div className="game-actions">
+          <button type="button" className="mute-btn" onClick={toggleMute} title={muted ? 'تشغيل الصوت' : 'كتم الصوت'}>
+            {muted ? '🔇' : '🔊'}
+          </button>
           <button type="button" className="btn btn-outline-gold" onClick={reset}>لعبة جديدة</button>
         </div>
       </div>
@@ -194,7 +233,7 @@ export function DominoGame({ withFriend, onBack }: Props) {
         <span>قطع {withFriend ? 'اللاعب 2' : 'الكمبيوتر'}: <strong>{state.hands[1].length}</strong></span>
       </div>
 
-      <div className="domino-chain">
+      <div className={`domino-chain ${wobble ? 'domino-wobble' : ''}`}>
         {state.chain.length === 0 ? (
           <span className="hint-text">اضغط على أي قطعة من يدك لبدء السلسلة</span>
         ) : (
@@ -228,14 +267,19 @@ export function DominoGame({ withFriend, onBack }: Props) {
           {hand.map((tile, idx) => {
             const isPlayable = playable && endsForTile(state, tile).length > 0;
             return (
-              <DominoSvg
-                key={`${idx}-${tile.left}-${tile.right}`}
-                tile={tile}
-                orientation="vertical"
-                playable={isPlayable}
-                selected={selectedIdx === idx}
-                onClick={() => handleTileClick(idx)}
-              />
+              <div
+                key={`${state.current}-${idx}-${tile.left}-${tile.right}`}
+                className="domino-hand-flip"
+                style={{ animationDelay: `${Math.min(idx, 10) * 45}ms` }}
+              >
+                <DominoSvg
+                  tile={tile}
+                  orientation="vertical"
+                  playable={isPlayable}
+                  selected={selectedIdx === idx}
+                  onClick={() => handleTileClick(idx)}
+                />
+              </div>
             );
           })}
         </div>
@@ -244,11 +288,28 @@ export function DominoGame({ withFriend, onBack }: Props) {
       {playable && !currentCanPlay && (
         <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
           {state.stock.length > 0 ? (
-            <button type="button" className="btn btn-gold" onClick={() => setState((s) => drawDomino(s))}>
+            <button
+              type="button"
+              className="btn btn-gold"
+              onClick={() => {
+                playTap();
+                triggerHaptic('light');
+                setState((s) => drawDomino(s));
+              }}
+            >
               اسحب قطعة ({state.stock.length})
             </button>
           ) : (
-            <button type="button" className="btn btn-outline-gold" onClick={() => setState((s) => passDomino(s))}>
+            <button
+              type="button"
+              className="btn btn-outline-gold"
+              onClick={() => {
+                playWobble();
+                setWobble(true);
+                setTimeout(() => setWobble(false), 340);
+                setState((s) => passDomino(s));
+              }}
+            >
               تمرير الدور
             </button>
           )}

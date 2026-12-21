@@ -10,8 +10,19 @@ import {
   moveLudoToken,
   playLudoComputer,
   rollLudo,
+  sharedLudoPosition,
   type LudoState,
 } from '../games/ludo';
+import {
+  ConfettiOverlay,
+  playCapture,
+  playDiceRoll,
+  playHop,
+  playSafe,
+  playWinFanfare,
+  triggerHaptic,
+  useSoundMute,
+} from '../utils/gameJuice';
 
 // Exact colors from recovered LudoField.java & BoardViewsKt.java
 const HOME = ['#65491F', '#512927', '#134838', '#20364A'];
@@ -41,51 +52,66 @@ const WEDGES: [number, number][][] = [
   [[6, 9], [9, 9], [7.5, 7.5]],
 ];
 
-const DIE_COORDS: Record<number, [number, number][]> = {
-  1: [[50, 50]],
-  2: [[28, 28], [72, 72]],
-  3: [[28, 28], [50, 50], [72, 72]],
-  4: [[28, 28], [72, 28], [28, 72], [72, 72]],
-  5: [[28, 28], [72, 28], [50, 50], [28, 72], [72, 72]],
-  6: [[28, 24], [72, 24], [28, 50], [72, 50], [28, 76], [72, 76]],
+// Pip indices in a 3x3 grid (0..8) for each face
+const CUBE_PIPS: Record<number, number[]> = {
+  1: [4],
+  2: [0, 8],
+  3: [0, 4, 8],
+  4: [0, 2, 6, 8],
+  5: [0, 2, 4, 6, 8],
+  6: [0, 2, 3, 5, 6, 8],
 };
 
-function DieSvg({ value, rolling }: { value: number; rolling: boolean }) {
-  const [face, setFace] = useState(value);
+// Target Euler rotation so face `v` faces the camera
+const FACE_ROT: Record<number, [number, number]> = {
+  1: [0, 0],
+  2: [0, 180],
+  3: [0, -90],
+  4: [0, 90],
+  5: [-90, 0],
+  6: [90, 0],
+};
+
+function DiceCube({ value, rollTick }: { value: number; rollTick: number }) {
+  const [rot, setRot] = useState<[number, number]>([0, 0]);
+  const [rolling, setRolling] = useState(false);
+
   useEffect(() => {
-    if (!rolling) {
-      setFace(value);
-      return;
-    }
-    const id = setInterval(() => {
-      setFace(1 + Math.floor(Math.random() * 6));
-    }, 70);
-    return () => clearInterval(id);
-  }, [rolling, value]);
-  const pips = DIE_COORDS[face] ?? [];
+    if (value <= 0) return;
+    const [tx, ty] = FACE_ROT[value] ?? [0, 0];
+    setRolling(true);
+    setRot(([px, py]) => [px + 360 + (tx - (px % 360)), py + 360 + (ty - (py % 360))]);
+    const t = setTimeout(() => setRolling(false), 430);
+    return () => clearTimeout(t);
+  }, [value, rollTick]);
+
   return (
-    <svg
-      width="60"
-      height="60"
-      viewBox="0 0 100 100"
-      className={`die-svg ${rolling ? 'die-rolling' : ''}`}
-      aria-label={value > 0 ? `Die ${value}` : 'Die'}
-    >
-      <rect
-        x="4"
-        y="4"
-        width="92"
-        height="92"
-        rx="20"
-        fill="#1E1812"
-        stroke="#785632"
-        strokeWidth="4"
-      />
-      {pips.map(([cx, cy], idx) => (
-        <circle key={idx} cx={cx} cy={cy} r="9" fill="#FFDC93" />
-      ))}
-    </svg>
+    <div className="dice-scene" aria-label={value > 0 ? `Die ${value}` : 'Die'}>
+      <div
+        className={`dice-cube ${rolling ? 'rolling' : ''}`}
+        style={{ transform: `rotateX(${rot[0]}deg) rotateY(${rot[1]}deg)` }}
+      >
+        {[1, 2, 3, 4, 5, 6].map((f) => (
+          <div key={f} className={`dice-face face-${f}`}>
+            {Array.from({ length: 9 }, (_, i) => (
+              <span key={i} className={CUBE_PIPS[f].includes(i) ? 'dice-pip' : undefined} />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
   );
+}
+
+function progressToCell(player: 0 | 1, tokenIndex: number, progress: number): [number, number] {
+  if (progress < 0) {
+    const offset = player === 0 ? 0 : 9;
+    return [Math.floor(tokenIndex / 2) * 2 + 1 + offset, (tokenIndex % 2) * 2 + 1 + offset];
+  }
+  const shared = sharedLudoPosition(player, progress);
+  if (shared !== null) return LUDO_TRACK[shared];
+  const lane = progress + 1 - 51;
+  return [7, player === 0 ? lane : 14 - lane];
 }
 
 interface Props {
@@ -95,32 +121,119 @@ interface Props {
 
 export function LudoGame({ withFriend, onBack }: Props) {
   const [state, setState] = useState<LudoState>(() => createLudoState(withFriend));
-  const [dieRolling, setDieRolling] = useState(false);
-  const prevDieRef = useRef<{ die: number; mustMove: boolean }>({
-    die: state.die,
-    mustMove: state.mustMove,
-  });
+  const [visualTokens, setVisualTokens] = useState<[number[], number[]]>(() => state.tokens);
+  const [rollTick, setRollTick] = useState(0);
+  const [isAnimating, setIsAnimating] = useState(false);
+  const [shakeBoard, setShakeBoard] = useState(false);
+  const [ripple, setRipple] = useState<{ row: number; col: number; id: number } | null>(null);
+  const [muted, toggleMute] = useSoundMute();
+  const prevStateRef = useRef<LudoState>(state);
+  const animTimersRef = useRef<number[]>([]);
 
+  const clearAnimTimers = () => {
+    animTimersRef.current.forEach((id) => window.clearTimeout(id));
+    animTimersRef.current = [];
+  };
+
+  useEffect(() => () => clearAnimTimers(), []);
+
+  // Animate step-by-step cell hopping, capture shake, safe-cell ripple, and win fanfare
   useEffect(() => {
-    const prev = prevDieRef.current;
-    prevDieRef.current = { die: state.die, mustMove: state.mustMove };
-    if (state.die > 0 && state.mustMove && (!prev.mustMove || prev.die !== state.die)) {
-      setDieRolling(true);
-      const t = setTimeout(() => setDieRolling(false), 380);
-      return () => clearTimeout(t);
+    const prev = prevStateRef.current;
+    prevStateRef.current = state;
+
+    if (state.winner !== null && prev.winner === null) {
+      playWinFanfare();
+      triggerHaptic('heavy');
     }
-  }, [state.die, state.mustMove]);
 
-  useEffect(() => {
-    if (!isLudoComputerTurn(state)) return;
-    const timer = setTimeout(() => {
-      setState((prev) => playLudoComputer(prev));
-    }, 650);
-    return () => clearTimeout(timer);
+    // Detect if a single token moved forward
+    let movedPlayer: (0 | 1) | null = null;
+    let movedIdx = -1;
+    let fromPos = -1;
+    let toPos = -1;
+    let captured = false;
+
+    for (const p of [0, 1] as const) {
+      for (let i = 0; i < 4; i++) {
+        const a = prev.tokens[p][i];
+        const b = state.tokens[p][i];
+        if (b > a) {
+          movedPlayer = p;
+          movedIdx = i;
+          fromPos = a;
+          toPos = b;
+        } else if (a >= 0 && b === -1) {
+          captured = true;
+        }
+      }
+    }
+
+    if (movedPlayer === null || movedIdx < 0) {
+      setVisualTokens(state.tokens);
+      return;
+    }
+
+    clearAnimTimers();
+    const steps: number[] = [];
+    if (fromPos === -1) {
+      steps.push(0);
+    } else {
+      for (let pos = fromPos + 1; pos <= toPos; pos++) steps.push(pos);
+    }
+
+    setIsAnimating(true);
+    steps.forEach((pos, idx) => {
+      const id = window.setTimeout(() => {
+        setVisualTokens((curr) => {
+          const next: [number[], number[]] = [[...curr[0]], [...curr[1]]];
+          next[movedPlayer!][movedIdx] = pos;
+          return next;
+        });
+        playHop(idx);
+        triggerHaptic('light');
+
+        if (idx === steps.length - 1) {
+          setVisualTokens(state.tokens);
+          setIsAnimating(false);
+          if (captured) {
+            playCapture();
+            triggerHaptic('heavy');
+            setShakeBoard(true);
+            window.setTimeout(() => setShakeBoard(false), 240);
+          } else {
+            const shared = sharedLudoPosition(movedPlayer!, toPos);
+            if (shared !== null && isLudoSafe(shared)) {
+              const [rr, cc] = LUDO_TRACK[shared];
+              playSafe();
+              setRipple({ row: rr, col: cc, id: Date.now() });
+              window.setTimeout(() => setRipple(null), 600);
+            }
+          }
+        }
+      }, idx * 95);
+      animTimersRef.current.push(id);
+    });
   }, [state]);
 
+  // Computer turn
+  useEffect(() => {
+    if (!isLudoComputerTurn(state) || isAnimating) return;
+    const timer = window.setTimeout(() => {
+      setState((prev) => {
+        const next = playLudoComputer(prev);
+        if (next.die !== prev.die || next.mustMove !== prev.mustMove) {
+          setRollTick((t) => t + 1);
+          playDiceRoll();
+        }
+        return next;
+      });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [state, isAnimating]);
+
   const movable = ludoPositionsToMove(state);
-  const humanTurn = state.winner === null && !isLudoComputerTurn(state);
+  const humanTurn = state.winner === null && !isLudoComputerTurn(state) && !isAnimating;
 
   const finished0 = state.tokens[0].filter((p) => p === LUDO_FINISH).length;
   const finished1 = state.tokens[1].filter((p) => p === LUDO_FINISH).length;
@@ -133,7 +246,7 @@ export function LudoGame({ withFriend, onBack }: Props) {
     return `دور ${state.current === 0 ? 'الذهبي' : 'الأخضر'} — ارمِ النرد`;
   };
 
-  // Render every token with a stable key (player + piece index) so CSS transforms glide smoothly
+  // Stable token items keyed by (player, idx) for smooth CSS transform transitions
   const tokenItems = useMemo(() => {
     const list: {
       player: 0 | 1;
@@ -147,8 +260,8 @@ export function LudoGame({ withFriend, onBack }: Props) {
     }[] = [];
 
     ([0, 1] as const).forEach((player) => {
-      state.tokens[player].forEach((_, idx) => {
-        const [row, col] = ludoCell(state, player, idx);
+      visualTokens[player].forEach((progress, idx) => {
+        const [row, col] = progressToCell(player, idx, progress);
         list.push({
           player,
           idx,
@@ -181,12 +294,33 @@ export function LudoGame({ withFriend, onBack }: Props) {
     });
 
     return list;
-  }, [state]);
+  }, [visualTokens]);
 
-  const reset = () => setState(createLudoState(withFriend));
+  const handleRoll = () => {
+    if (!humanTurn || state.mustMove) return;
+    playDiceRoll();
+    triggerHaptic('medium');
+    setRollTick((t) => t + 1);
+    setState((s) => rollLudo(s));
+  };
+
+  const reset = () => {
+    clearAnimTimers();
+    const fresh = createLudoState(withFriend);
+    setIsAnimating(false);
+    setShakeBoard(false);
+    setRipple(null);
+    setState(fresh);
+    setVisualTokens(fresh.tokens);
+  };
+
+  // Fallback helper reference (keeps import used cleanly)
+  void ludoCell;
 
   return (
     <div className="game-panel">
+      <ConfettiOverlay active={state.winner !== null} />
+
       <div className="game-header">
         <div className="game-title-group">
           <button type="button" className="btn btn-surface" onClick={onBack}>رجوع</button>
@@ -194,6 +328,9 @@ export function LudoGame({ withFriend, onBack }: Props) {
           <span className={`status-pill ${state.winner !== null ? 'green' : ''}`}>{statusText()}</span>
         </div>
         <div className="game-actions">
+          <button type="button" className="mute-btn" onClick={toggleMute} title={muted ? 'تشغيل الصوت' : 'كتم الصوت'}>
+            {muted ? '🔇' : '🔊'}
+          </button>
           <button type="button" className="btn btn-outline-gold" onClick={reset}>لعبة جديدة</button>
         </div>
       </div>
@@ -207,73 +344,37 @@ export function LudoGame({ withFriend, onBack }: Props) {
       <div className="ludo-layout">
         <svg
           viewBox="0 0 15 15"
-          className="ludo-svg-board"
+          className={`ludo-svg-board ${shakeBoard ? 'board-shake' : ''}`}
           role="img"
           aria-label="Ludo board"
         >
-          {/* Rounded board background */}
           <rect x="0" y="0" width="15" height="15" rx="0.55" fill="#1E1812" />
 
-          {/* 4 corner home yards */}
           {YARD_CORNERS.map(([row, col], idx) => (
             <g key={`yard-${idx}`}>
-              <rect
-                x={col + 0.05}
-                y={row + 0.05}
-                width="5.9"
-                height="5.9"
-                rx="0.32"
-                fill={HOME[idx]}
-              />
-              <rect
-                x={col + 0.65}
-                y={row + 0.65}
-                width="4.7"
-                height="4.7"
-                rx="0.26"
-                fill={YARD_INNER[idx]}
-              />
+              <rect x={col + 0.05} y={row + 0.05} width="5.9" height="5.9" rx="0.32" fill={HOME[idx]} />
+              <rect x={col + 0.65} y={row + 0.65} width="4.7" height="4.7" rx="0.26" fill={YARD_INNER[idx]} />
               {[1.5, 3.5].map((dr) =>
                 [1.5, 3.5].map((dc) => (
-                  <circle
-                    key={`sock-${idx}-${dr}-${dc}`}
-                    cx={col + dc}
-                    cy={row + dr}
-                    r="0.41"
-                    fill={PATH_TINT[idx]}
-                  />
+                  <circle key={`sock-${idx}-${dr}-${dc}`} cx={col + dc} cy={row + dr} r="0.41" fill={PATH_TINT[idx]} />
                 ))
               )}
             </g>
           ))}
 
-          {/* 52 shared track cells */}
           {LUDO_TRACK.map(([row, col], i) => {
             const mod = i % 13;
-            const fill =
-              mod === 0 ? PATH_TINT[Math.floor(i / 13)] : mod === 8 ? SAFE_8 : TRACK_PLAIN;
+            const fill = mod === 0 ? PATH_TINT[Math.floor(i / 13)] : mod === 8 ? SAFE_8 : TRACK_PLAIN;
             return (
               <g key={`track-${i}`}>
-                <rect
-                  x={col + 0.024}
-                  y={row + 0.024}
-                  width="0.952"
-                  height="0.952"
-                  fill={fill}
-                />
+                <rect x={col + 0.024} y={row + 0.024} width="0.952" height="0.952" fill={fill} />
                 {isLudoSafe(i) && (
-                  <circle
-                    cx={col + 0.5}
-                    cy={row + 0.5}
-                    r="0.1"
-                    fill={mod === 0 ? SAFE_DOT_START : SAFE_DOT_8}
-                  />
+                  <circle cx={col + 0.5} cy={row + 0.5} r="0.1" fill={mod === 0 ? SAFE_DOT_START : SAFE_DOT_8} />
                 )}
               </g>
             );
           })}
 
-          {/* 4 colored home lanes */}
           {[1, 2, 3, 4, 5].map((i) => (
             <g key={`lane-${i}`}>
               <rect x={i + 0.024} y={7 + 0.024} width="0.952" height="0.952" fill={PATH_TINT[0]} />
@@ -283,16 +384,22 @@ export function LudoGame({ withFriend, onBack }: Props) {
             </g>
           ))}
 
-          {/* 4 center triangle wedges */}
           {WEDGES.map((pts, idx) => (
-            <polygon
-              key={`wedge-${idx}`}
-              points={pts.map(([x, y]) => `${x},${y}`).join(' ')}
-              fill={PATH_TINT[idx]}
-            />
+            <polygon key={`wedge-${idx}`} points={pts.map(([x, y]) => `${x},${y}`).join(' ')} fill={PATH_TINT[idx]} />
           ))}
 
-          {/* Tokens with stable keys and smooth CSS transform transitions */}
+          {ripple && (
+            <circle
+              key={ripple.id}
+              cx={ripple.col + 0.5}
+              cy={ripple.row + 0.5}
+              r="0.2"
+              fill="none"
+              stroke="#FFE4A1"
+              className="safe-ripple"
+            />
+          )}
+
           {tokenItems.map((t) => {
             const isMovable = humanTurn && t.player === state.current && movable.includes(t.idx);
             const inCenter = t.row >= 6 && t.row < 9 && t.col >= 6 && t.col < 9;
@@ -310,24 +417,11 @@ export function LudoGame({ withFriend, onBack }: Props) {
                 }}
               >
                 {isMovable && (
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={size + 0.12}
-                    fill="#FFFFFF"
-                    className="svg-token-pulse"
-                  />
+                  <circle cx={0} cy={0} r={size + 0.12} fill="#FFFFFF" className="svg-token-pulse" />
                 )}
                 <circle cx={0} cy={0} r={size + 0.045} fill={TOKEN_RIM} />
                 <circle cx={0} cy={0} r={size} fill={tint} />
-                <circle
-                  cx={0}
-                  cy={0}
-                  r={size - 0.08}
-                  fill="none"
-                  stroke={TOKEN_INNER}
-                  strokeWidth="0.045"
-                />
+                <circle cx={0} cy={0} r={size - 0.08} fill="none" stroke={TOKEN_INNER} strokeWidth="0.045" />
                 <text
                   x={0}
                   y={0}
@@ -346,12 +440,12 @@ export function LudoGame({ withFriend, onBack }: Props) {
         </svg>
 
         <div className="ludo-controls">
-          <DieSvg value={state.die} rolling={dieRolling} />
+          <DiceCube value={state.die} rollTick={rollTick} />
           <button
             type="button"
             className="btn btn-gold"
-            disabled={!humanTurn || state.mustMove || dieRolling}
-            onClick={() => setState((s) => rollLudo(s))}
+            disabled={!humanTurn || state.mustMove}
+            onClick={handleRoll}
           >
             ارمِ النرد
           </button>

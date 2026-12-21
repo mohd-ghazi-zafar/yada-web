@@ -11,6 +11,17 @@ import {
   type ChessState,
 } from '../games/chess';
 
+import {
+  ConfettiOverlay,
+  playCheck,
+  playChessCapture,
+  playChessMove,
+  playTap,
+  playWinFanfare,
+  triggerHaptic,
+  useSoundMute,
+} from '../utils/gameJuice';
+
 // Exact colors from recovered ChessField.java & ChessSquare.java
 const SQ_SELECTED = '#AF8F49';
 const SQ_CHECK = '#AC5953';
@@ -103,7 +114,11 @@ export function ChessGame({ withFriend, onBack }: Props) {
   const [state, setState] = useState<ChessState>(() => createChessState(withFriend));
   const [selected, setSelected] = useState<number | null>(null);
   const [pendingPromo, setPendingPromo] = useState<ChessMove[] | null>(null);
+  const [capturedGhost, setCapturedGhost] = useState<{ piece: number; sq: number; id: number } | null>(null);
+  const [muted, toggleMute] = useSoundMute();
   const piecesRef = useRef<TrackedPiece[]>(buildInitialPieces(state.board));
+  const prevBoardRef = useRef<number[]>(state.board);
+  const prevOutcomeRef = useRef(state.outcome);
 
   const trackedPieces = useMemo(() => {
     const next = state.lastMove === null
@@ -112,6 +127,48 @@ export function ChessGame({ withFriend, onBack }: Props) {
     piecesRef.current = next;
     return next;
   }, [state.board, state.lastMove]);
+
+  const checkNow = state.outcome === null && inCheck(state);
+
+  // Audio, haptics, capture ghost vanish, check pulse, and win fanfare
+  useEffect(() => {
+    const prevBoard = prevBoardRef.current;
+    const prevOutcome = prevOutcomeRef.current;
+    prevBoardRef.current = state.board;
+    prevOutcomeRef.current = state.outcome;
+
+    if (state.outcome !== null && prevOutcome === null) {
+      if (state.outcome === 'WHITE' || state.outcome === 'BLACK') {
+        playWinFanfare();
+        triggerHaptic('heavy');
+      }
+      return;
+    }
+
+    if (!state.lastMove) return;
+    const prevPieceCount = prevBoard.filter((p) => p !== 0).length;
+    const currPieceCount = state.board.filter((p) => p !== 0).length;
+    if (currPieceCount < prevPieceCount) {
+      const capPiece = prevBoard[state.lastMove.to] !== 0
+        ? prevBoard[state.lastMove.to]
+        : -state.board[state.lastMove.to];
+      const capSq = prevBoard[state.lastMove.to] !== 0
+        ? state.lastMove.to
+        : Math.floor(state.lastMove.from / 8) * 8 + (state.lastMove.to % 8);
+      setCapturedGhost({ piece: capPiece, sq: capSq, id: Date.now() });
+      window.setTimeout(() => setCapturedGhost(null), 200);
+      playChessCapture();
+      triggerHaptic('medium');
+    } else {
+      playChessMove();
+      triggerHaptic('light');
+    }
+
+    if (checkNow) {
+      playCheck();
+      triggerHaptic('heavy');
+    }
+  }, [state.board, state.lastMove, state.outcome, checkNow]);
 
   useEffect(() => {
     if (!isChessComputerTurn(state)) return;
@@ -127,8 +184,6 @@ export function ChessGame({ withFriend, onBack }: Props) {
     () => (selected !== null ? legalMoves(state, selected) : []),
     [state, selected]
   );
-
-  const checkNow = state.outcome === null && inCheck(state);
 
   const handleSquareClick = (idx: number) => {
     if (state.outcome !== null || isChessComputerTurn(state)) return;
@@ -148,6 +203,8 @@ export function ChessGame({ withFriend, onBack }: Props) {
     }
 
     if (state.board[idx] * state.turn > 0) {
+      playTap();
+      triggerHaptic('light');
       setSelected(idx === selected ? null : idx);
       setPendingPromo(null);
     } else {
@@ -178,6 +235,8 @@ export function ChessGame({ withFriend, onBack }: Props) {
 
   return (
     <div className="game-panel">
+      <ConfettiOverlay active={state.outcome === 'WHITE' || state.outcome === 'BLACK'} />
+
       <div className="game-header">
         <div className="game-title-group">
           <button type="button" className="btn btn-surface" onClick={onBack}>رجوع</button>
@@ -187,6 +246,9 @@ export function ChessGame({ withFriend, onBack }: Props) {
           </span>
         </div>
         <div className="game-actions">
+          <button type="button" className="mute-btn" onClick={toggleMute} title={muted ? 'تشغيل الصوت' : 'كتم الصوت'}>
+            {muted ? '🔇' : '🔊'}
+          </button>
           <button type="button" className="btn btn-outline-gold" onClick={reset}>لعبة جديدة</button>
         </div>
       </div>
@@ -320,11 +382,37 @@ export function ChessGame({ withFriend, onBack }: Props) {
               );
             })}
 
+            {/* Captured piece shrink/fade ghost */}
+            {capturedGhost && (
+              <g
+                key={`cap-${capturedGhost.id}`}
+                transform={`translate(${(capturedGhost.sq % 8) * 100}, ${Math.floor(capturedGhost.sq / 8) * 100})`}
+              >
+                <text
+                  x="50"
+                  y="54"
+                  fontSize="79"
+                  fontFamily="serif"
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fill={capturedGhost.piece > 0 ? WHITE_FILL : BLACK_FILL}
+                  stroke={capturedGhost.piece > 0 ? WHITE_STROKE : BLACK_STROKE}
+                  strokeWidth="3.7"
+                  strokeLinejoin="round"
+                  paintOrder="stroke"
+                  className="chess-captured-fade"
+                >
+                  {SYMBOLS[Math.abs(capturedGhost.piece)]}
+                </text>
+              </g>
+            )}
+
             {/* Smooth sliding piece overlay keyed by persistent piece ID */}
             {trackedPieces.map((tp) => {
               const rank = Math.floor(tp.sq / 8);
               const file = tp.sq % 8;
               const isWhitePiece = tp.piece > 0;
+              const isCheckedKing = checkNow && Math.abs(tp.piece) === 6 && state.turn * tp.piece > 0;
               return (
                 <g
                   key={tp.id}
@@ -343,6 +431,7 @@ export function ChessGame({ withFriend, onBack }: Props) {
                     strokeWidth="3.7"
                     strokeLinejoin="round"
                     paintOrder="stroke"
+                    className={isCheckedKing ? 'king-check-shake' : undefined}
                     style={{ userSelect: 'none' }}
                   >
                     {SYMBOLS[Math.abs(tp.piece)]}
